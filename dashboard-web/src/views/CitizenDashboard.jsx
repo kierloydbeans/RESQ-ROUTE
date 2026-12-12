@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { useActiveRoadHazards } from '../hooks/useActiveRoadHazards'
@@ -8,6 +8,7 @@ import MapContainer from '../components/MapContainer'
 import RoadHazardReportForm from '../components/RoadHazardReportForm'
 import { parseImageUrls } from '../components/CenterImageManager'
 import Logo from '../components/Logo'
+import { formatNoahRouteWarning, getNoahRouteOverlap, routeLengthMeters } from '../lib/routeGeometry'
 import { Accessibility, CheckCircle2, ChevronDown, CircleHelp, Clock3, Construction, Layers, LockKeyhole, MapPin, Menu, QrCode, ScanSearch, UploadCloud } from 'lucide-react'
 import QRCode from 'qrcode'
 import 'maplibre-gl/dist/maplibre-gl.css'
@@ -170,6 +171,10 @@ const Icons = {
 
 const rawApiBase = (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || 'https://resq-route.onrender.com').replace(/\/$/, '')
 const API_BASE_URL = rawApiBase.endsWith('/api/v1') ? rawApiBase.replace(/\/api\/v1$/, '') : rawApiBase
+const routeAuthHeaders = (token, json = false) => ({
+  ...(json ? { 'Content-Type': 'application/json' } : {}),
+  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+})
 
 const getApiErrorMessage = (detail, fallback) => {
   if (typeof detail === 'string') return detail
@@ -191,7 +196,9 @@ const ROUTE_TIER_COLORS = {
   3: '#ef4444',
 }
 
-const routeColor = (route) => route?.route_color || ROUTE_TIER_COLORS[Number(route?.tier)] || '#64748b'
+const routeColor = (route) => route?.source === 'user_submitted'
+  ? '#8b5cf6'
+  : route?.route_color || ROUTE_TIER_COLORS[Number(route?.tier)] || '#64748b'
 
 const routeTierLabel = (route) => {
   const tier = Number(route?.tier)
@@ -335,8 +342,44 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
   const [routeLoading, setRouteLoading] = useState(false)
   const [routeInfo, setRouteInfo] = useState(null)
   const [routeError, setRouteError] = useState('')
+  const [routeContext, setRouteContext] = useState(null)
+  const [routeEditEnabled, setRouteEditEnabled] = useState(false)
+  const [draftRoute, setDraftRoute] = useState(null)
+  const [draftWaypoints, setDraftWaypoints] = useState([])
+  const [waypointHistory, setWaypointHistory] = useState([])
+  const [routeRecalculating, setRouteRecalculating] = useState(false)
+  const [routeEditError, setRouteEditError] = useState('')
+  const [approvedAlternates, setApprovedAlternates] = useState([])
+  const [selectedAlternateId, setSelectedAlternateId] = useState(null)
+  const [alternateLoadError, setAlternateLoadError] = useState('')
+  const [alternateSubmittedMessage, setAlternateSubmittedMessage] = useState('')
+  const [isAlternateDialogOpen, setIsAlternateDialogOpen] = useState(false)
+  const [alternateLabel, setAlternateLabel] = useState('')
+  const [alternateReason, setAlternateReason] = useState('')
+  const [alternateNotes, setAlternateNotes] = useState('')
+  const [alternateSubmitting, setAlternateSubmitting] = useState(false)
+  const [alternateSubmitError, setAlternateSubmitError] = useState('')
+  const alternateDialogRef = useRef(null)
+  const lastVicinityFetchRef = useRef(null)
+  const routeEditRequestIdRef = useRef(0)
 
   const selectedRoute = routeOptions.find((route) => route.id === selectedRouteId) || null
+  const selectedAlternate = approvedAlternates.find((route) => String(route.id) === String(selectedAlternateId)) || null
+  const selectedRouteNoahOverlap = useMemo(() => (
+    selectedRoute?.geometry?.coordinates && noahFloodFeatures
+      ? getNoahRouteOverlap(selectedRoute.geometry.coordinates, noahFloodFeatures)
+      : null
+  ), [noahFloodFeatures, selectedRoute])
+  const selectedAlternateNoahOverlap = useMemo(() => (
+    selectedAlternate?.geometry?.coordinates && noahFloodFeatures
+      ? getNoahRouteOverlap(selectedAlternate.geometry.coordinates, noahFloodFeatures)
+      : null
+  ), [noahFloodFeatures, selectedAlternate])
+  const draftRouteNoahOverlap = useMemo(() => (
+    draftRoute?.geometry?.coordinates && noahFloodFeatures
+      ? getNoahRouteOverlap(draftRoute.geometry.coordinates, noahFloodFeatures)
+      : null
+  ), [draftRoute?.geometry, noahFloodFeatures])
   const isFloodLayerVisible = noahHazardFilter !== 'hide'
   const publishedGridIds = JSON.stringify(publishedHazardLayers.map((layer) => String(layer.source_grid_id)).sort())
   const visiblePublishedHazardLayers = useMemo(() => {
@@ -354,7 +397,7 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
   }, [isFloodLayerVisible, noahFloodFeatures, noahHazardFilter, publishedGridIds])
 
   useEffect(() => {
-    if (!isFloodLayerVisible || noahFloodFeatures) return undefined
+    if ((!isFloodLayerVisible && !routeContext) || noahFloodFeatures) return undefined
     const controller = new AbortController()
     setNoahFloodError('')
     fetch(`${import.meta.env.BASE_URL}noah_flood_100yr.geojson`, { signal: controller.signal })
@@ -370,7 +413,7 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
         if (error.name !== 'AbortError') setNoahFloodError('Flood map data is unavailable. Hide and show the layer to retry.')
       })
     return () => controller.abort()
-  }, [isFloodLayerVisible, noahFloodFeatures])
+  }, [isFloodLayerVisible, noahFloodFeatures, routeContext])
 
   const clearRouteState = () => {
     setEvacuationRoute(null)
@@ -378,17 +421,305 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
     setSelectedRouteId(null)
     setRouteInfo(null)
     setRouteError('')
+    setRouteContext(null)
+    setRouteEditEnabled(false)
+    setDraftRoute(null)
+    setDraftWaypoints([])
+    setWaypointHistory([])
+    setApprovedAlternates([])
+    setSelectedAlternateId(null)
   }
 
   const selectRouteOption = (route) => {
     if (!route) return
+    routeEditRequestIdRef.current += 1
     setSelectedRouteId(route.id)
+    setSelectedAlternateId(null)
+    setRouteEditEnabled(false)
+    setDraftRoute(null)
+    setDraftWaypoints([])
+    setWaypointHistory([])
+    setRouteRecalculating(false)
     setEvacuationRoute(toRouteFeatureCollection(routeOptions, route.id))
+    const noahOverlap = route.geometry?.coordinates && noahFloodFeatures
+      ? getNoahRouteOverlap(route.geometry.coordinates, noahFloodFeatures)
+      : null
     setRouteInfo({
       distance: formatRouteMetric(route).split(' · ')[0] || null,
       duration: formatRouteMetric(route).split(' · ')[1] || null,
-      notice: route.warning_message || (route.intersects_hazard ? ROUTE_WARNING : null),
+      notice: formatNoahRouteWarning(noahOverlap)
+        || route.warning_message || (route.intersects_hazard ? ROUTE_WARNING : null),
     })
+    if (routeContext) {
+      setRouteContext((current) => current && {
+        ...current,
+        baseRouteId: route.id,
+        tier: Number(route.tier) || 1,
+      })
+    }
+  }
+
+  const loadNearbyAlternates = useCallback(async (origin, destination, currentPosition) => {
+    if (!origin || !destination) return
+    const now = Date.now()
+    const previous = lastVicinityFetchRef.current
+    const movedMeters = previous && currentPosition
+      ? routeLengthMeters([
+        [previous.location.longitude, previous.location.latitude],
+        [currentPosition.longitude, currentPosition.latitude],
+      ])
+      : Infinity
+    if (previous
+      && previous.destination.latitude === destination.latitude
+      && previous.destination.longitude === destination.longitude
+      && movedMeters < 200
+      && now - previous.checkedAt < 60_000) return
+
+    lastVicinityFetchRef.current = {
+      location: currentPosition || origin,
+      destination,
+      checkedAt: now,
+    }
+    const query = new URLSearchParams({
+      origin_latitude: String(origin.latitude),
+      origin_longitude: String(origin.longitude),
+      radius_meters: '750',
+    })
+    if (currentPosition) {
+      query.set('current_latitude', String(currentPosition.latitude))
+      query.set('current_longitude', String(currentPosition.longitude))
+    }
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v1/routes/alternates/vicinity?${query}`, {
+        headers: routeAuthHeaders(auth?.token),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(getApiErrorMessage(data.detail, `Nearby routes could not be loaded (${response.status}).`))
+      setApprovedAlternates(Array.isArray(data.routes) ? data.routes : [])
+      setAlternateLoadError('')
+    } catch (error) {
+      setAlternateLoadError(error instanceof Error ? error.message : 'Nearby alternate routes are unavailable.')
+    }
+  }, [auth?.token])
+
+  useEffect(() => {
+    if (!routeContext) return
+    void loadNearbyAlternates(
+      routeContext.origin,
+      routeContext.destination,
+      latestGps || routeContext.origin,
+    )
+  }, [latestGps?.latitude, latestGps?.longitude, loadNearbyAlternates, routeContext])
+
+  useEffect(() => {
+    const dialog = alternateDialogRef.current
+    if (!dialog) return
+    if (isAlternateDialogOpen && !dialog.open) dialog.showModal()
+    if (!isAlternateDialogOpen && dialog.open) dialog.close()
+  }, [isAlternateDialogOpen])
+
+  const rerouteDraft = async (waypoints, baseRoute = selectedRoute) => {
+    if (!routeContext || !baseRoute) return
+    const requestId = ++routeEditRequestIdRef.current
+    setRouteRecalculating(true)
+    setRouteEditError('')
+    const points = [routeContext.origin, ...waypoints, routeContext.destination]
+    try {
+      const legs = await Promise.all(points.slice(1).map(async (point, index) => {
+        const from = points[index]
+        const response = await fetch(`${API_BASE_URL}/api/v1/routing/walk`, {
+          method: 'POST',
+          headers: routeAuthHeaders(auth?.token, true),
+          body: JSON.stringify({
+            origin_latitude: from.latitude,
+            origin_longitude: from.longitude,
+            destination_latitude: point.latitude,
+            destination_longitude: point.longitude,
+          }),
+        })
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(getApiErrorMessage(data.detail, `Route segment could not be recalculated (${response.status}).`))
+        const options = Array.isArray(data.routes) && data.routes.length ? data.routes : [data]
+        const selected = options.find((option) => Number(option.tier) === 1)
+          || [...options].sort((first, second) => Number(first.tier || 3) - Number(second.tier || 3))[0]
+        if (!Array.isArray(selected?.geometry?.coordinates) || selected.geometry.coordinates.length < 2) {
+          throw new Error('A connected route segment could not be calculated.')
+        }
+        return selected
+      }))
+      if (requestId !== routeEditRequestIdRef.current) return
+
+      const coordinates = legs.flatMap((leg) => leg.geometry.coordinates)
+        .filter((coordinate, index, list) => index === 0
+          || coordinate[0] !== list[index - 1][0]
+          || coordinate[1] !== list[index - 1][1])
+      const overlap = getNoahRouteOverlap(coordinates, noahFloodFeatures || [])
+      const nextRoute = {
+        ...baseRoute,
+        id: baseRoute.id,
+        source: 'user_submitted',
+        route_status: legs.some((leg) => leg.intersects_hazard) ? 'hazardous' : 'safe',
+        geometry: { type: 'LineString', coordinates },
+        distance_meters: routeLengthMeters(coordinates),
+        duration_seconds: legs.reduce((total, leg) => total + Number(leg.duration_seconds || 0), 0),
+        intersects_hazard: legs.some((leg) => leg.intersects_hazard) || overlap.intersects,
+        intersects_noah_flood: overlap.intersects,
+        noah_overlap: overlap.intersects,
+        noah_overlap_ids: overlap.ids,
+        noah_overlap_levels: overlap.hazardLevels,
+        warning_message: formatNoahRouteWarning(overlap, 'edited route')
+          || legs.find((leg) => leg.warning_message)?.warning_message || null,
+      }
+      setDraftRoute(nextRoute)
+      setDraftWaypoints(waypoints)
+      setEvacuationRoute(nextRoute.geometry)
+      setRouteInfo({
+        distance: `${(nextRoute.distance_meters / 1000).toFixed(1)} km`,
+        duration: `${Math.round(nextRoute.duration_seconds / 60)} min walk`,
+        notice: nextRoute.warning_message || (nextRoute.intersects_hazard ? ROUTE_WARNING : null),
+      })
+    } catch (error) {
+      if (requestId === routeEditRequestIdRef.current) {
+        setRouteEditError(error instanceof Error ? error.message : 'The edited route could not be recalculated.')
+      }
+    } finally {
+      if (requestId === routeEditRequestIdRef.current) setRouteRecalculating(false)
+    }
+  }
+
+  const startRouteEditing = () => {
+    if (!selectedRoute || !routeContext) return
+    const coordinates = selectedRoute.geometry?.coordinates || []
+    if (coordinates.length < 2) return
+    const middle = coordinates.length > 2
+      ? coordinates[Math.floor(coordinates.length / 2)]
+      : [
+        (coordinates[0][0] + coordinates[1][0]) / 2,
+        (coordinates[0][1] + coordinates[1][1]) / 2,
+      ]
+    const initialWaypoints = [{ longitude: middle[0], latitude: middle[1] }]
+    setRouteEditEnabled(true)
+    setDraftRoute(selectedRoute)
+    setDraftWaypoints(initialWaypoints)
+    setWaypointHistory([])
+    void rerouteDraft(initialWaypoints, selectedRoute)
+  }
+
+  const changeRouteWaypoints = (nextWaypoints) => {
+    if (nextWaypoints.length > 8) {
+      setRouteEditError('A route can include up to eight waypoints.')
+      return
+    }
+    setWaypointHistory((current) => [...current, draftWaypoints])
+    setDraftWaypoints(nextWaypoints)
+    void rerouteDraft(nextWaypoints, draftRoute || selectedRoute)
+  }
+
+  const handleRouteWaypointMove = (index, location) => {
+    const nextWaypoints = draftWaypoints.map((waypoint, waypointIndex) =>
+      waypointIndex === index ? location : waypoint)
+    changeRouteWaypoints(nextWaypoints)
+  }
+
+  const handleRouteWaypointAdd = (location) => {
+    changeRouteWaypoints([...draftWaypoints, location])
+  }
+
+  const undoRouteEdit = () => {
+    if (!waypointHistory.length) return
+    const previousWaypoints = waypointHistory[waypointHistory.length - 1]
+    setWaypointHistory((current) => current.slice(0, -1))
+    setDraftWaypoints(previousWaypoints)
+    void rerouteDraft(previousWaypoints, draftRoute || selectedRoute)
+  }
+
+  const resetRouteEdit = () => {
+    routeEditRequestIdRef.current += 1
+    setRouteEditEnabled(false)
+    setDraftRoute(null)
+    setDraftWaypoints([])
+    setWaypointHistory([])
+    setRouteEditError('')
+    setRouteRecalculating(false)
+    setSelectedAlternateId(null)
+    if (selectedRoute) {
+      setEvacuationRoute(toRouteFeatureCollection(routeOptions, selectedRoute.id))
+      const metrics = formatRouteMetric(selectedRoute).split(' · ')
+      setRouteInfo({
+        distance: metrics[0] || null,
+        duration: metrics[1] || null,
+        notice: selectedRoute.warning_message || (selectedRoute.intersects_hazard ? ROUTE_WARNING : null),
+      })
+    }
+  }
+
+  const selectApprovedAlternate = (alternate) => {
+    setSelectedAlternateId(alternate.id)
+    setRouteEditEnabled(false)
+    setDraftRoute(null)
+    const routes = [...routeOptions, ...approvedAlternates]
+    setEvacuationRoute(toRouteFeatureCollection(routes, alternate.id))
+    const noahOverlap = alternate.geometry?.coordinates && noahFloodFeatures
+      ? getNoahRouteOverlap(alternate.geometry.coordinates, noahFloodFeatures)
+      : null
+    const notice = formatNoahRouteWarning(noahOverlap, 'approved alternate')
+      || (alternate.noah_overlap
+        ? 'The approved alternate intersects the UP NOAH 100-year flood map, but the hazard category is unavailable. Review or adjust the route before travel.'
+        : 'Dispatcher-approved user-submitted route. Check current conditions.')
+    setRouteInfo({
+      distance: formatRouteMetric(alternate).split(' · ')[0] || null,
+      duration: formatRouteMetric(alternate).split(' · ')[1] || null,
+      notice,
+    })
+  }
+
+  const submitAlternateRoute = async (event) => {
+    event.preventDefault()
+    if (!requestAuthenticatedAction('alternate-route')) return
+    const route = draftRoute
+    if (route?.source !== 'user_submitted' || !routeContext) {
+      setAlternateSubmitError('Calculate an edited route before submitting it.')
+      return
+    }
+    const currentNoahOverlap = draftRouteNoahOverlap
+      || { intersects: route.noah_overlap, ids: route.noah_overlap_ids || [], hazardLevels: route.noah_overlap_levels || [] }
+    setAlternateSubmitting(true)
+    setAlternateSubmitError('')
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v1/routes/alternates`, {
+        method: 'POST',
+        headers: routeAuthHeaders(auth?.token, true),
+        body: JSON.stringify({
+          base_route_id: routeContext.baseRouteId,
+          tier: routeContext.tier,
+          label: alternateLabel.trim(),
+          reason: alternateReason.trim(),
+          notes: alternateNotes.trim() || null,
+          origin: routeContext.origin,
+          destination: routeContext.destination,
+          waypoints: draftWaypoints,
+          geometry: route.geometry,
+          distance_meters: route.distance_meters,
+          duration_seconds: route.duration_seconds,
+          noah_overlap: currentNoahOverlap.intersects,
+          noah_overlap_ids: [...new Set([...(route.noah_overlap_ids || []), ...currentNoahOverlap.ids])],
+          source: 'user_submitted',
+          status: 'pending_review',
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(getApiErrorMessage(data.detail, `Alternate route submission failed (${response.status}).`))
+      setAlternateSubmittedMessage(`“${data.label}” was submitted for dispatcher review.`)
+      setAlternateLabel('')
+      setAlternateReason('')
+      setAlternateNotes('')
+      setIsAlternateDialogOpen(false)
+    } catch (error) {
+      setAlternateSubmitError(error instanceof Error ? error.message : 'The alternate route could not be submitted.')
+    } finally {
+      setAlternateSubmitting(false)
+    }
   }
   const [searchQuery, setSearchQuery] = useState('')
   const [isShelterPanelCollapsed, setIsShelterPanelCollapsed] = useState(false)
@@ -754,6 +1085,7 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
     localStorage.removeItem('resq-route-pending-action')
     if (pendingAction === 'report-emergency') handleOpenReport()
     if (pendingAction === 'report-road-hazard') setActiveTab('road-hazard')
+    if (pendingAction === 'alternate-route') setIsAlternateDialogOpen(true)
   }, [auth?.token])
 
   useEffect(() => {
@@ -918,6 +1250,25 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
       }
       setRouteOptions(options)
       setSelectedRouteId(initialRoute.id)
+      setSelectedAlternateId(null)
+      setRouteEditEnabled(false)
+      setDraftRoute(null)
+      setDraftWaypoints([])
+      setWaypointHistory([])
+      setAlternateSubmittedMessage('')
+      lastVicinityFetchRef.current = null
+      setRouteContext({
+        baseRouteId: initialRoute.id,
+        tier: Number(initialRoute.tier) || 1,
+        origin: {
+          latitude: Number(originLocation.latitude),
+          longitude: Number(originLocation.longitude),
+        },
+        destination: {
+          latitude: Number(center.latitude),
+          longitude: Number(center.longitude),
+        },
+      })
       setEvacuationRoute(toRouteFeatureCollection(options, initialRoute.id))
       const metrics = formatRouteMetric(initialRoute).split(' · ')
       setRouteInfo({
@@ -1649,7 +2000,11 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
             const center = centers.find((candidate) => String(candidate.id) === String(marker.id))
             if (center) handleSelectCenter(center)
           }}
-          route={evacuationRoute}
+          route={routeEditEnabled && draftRoute ? draftRoute.geometry : evacuationRoute}
+          routeEditEnabled={routeEditEnabled}
+          routeWaypoints={draftWaypoints}
+          onRouteWaypointMove={handleRouteWaypointMove}
+          onRouteWaypointAdd={handleRouteWaypointAdd}
           center={selectedCenter ? [selectedCenter.longitude, selectedCenter.latitude] : null}
           centerRequestKey={centerRequestKey}
           centerZoom={17}
@@ -2485,7 +2840,11 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
                 </div>
 
                 {routeError && <p className="shelter-route-error" role="alert">{routeError}</p>}
-                {routeInfo?.notice && <p className="shelter-route-notice" role="status">{routeInfo.notice}</p>}
+                {routeInfo?.notice
+                  && !selectedRouteNoahOverlap?.intersects
+                  && !selectedAlternateNoahOverlap?.intersects
+                  && !draftRouteNoahOverlap?.intersects
+                  && <p className="shelter-route-notice" role="status">{routeInfo.notice}</p>}
                 {routeOptions.length > 1 && (
                   <section className="shelter-route-options" aria-label="Available route options">
                     <h3>Compare routes</h3>
@@ -2509,10 +2868,95 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
                     ))}
                   </section>
                 )}
-                {selectedRoute && (selectedRoute.route_status === 'hazardous' || selectedRoute.route_status === 'fallback') && (
+                {selectedRoute && !routeEditEnabled && !selectedAlternateId && (
+                  selectedRoute.route_status === 'hazardous'
+                  || selectedRoute.route_status === 'fallback'
+                  || selectedRouteNoahOverlap?.intersects
+                ) && (
                   <div className="shelter-emergency-warning" role="alert" aria-live="assertive">
-                    {selectedRoute.warning_message || ROUTE_WARNING}
+                    {formatNoahRouteWarning(selectedRouteNoahOverlap)
+                      || selectedRoute.warning_message
+                      || ROUTE_WARNING}
                   </div>
+                )}
+                {selectedRoute && !noahFloodFeatures && !noahFloodError && (
+                  <p className="route-flood-status" role="status">
+                    Checking {selectedAlternateId ? 'the selected alternate' : routeEditEnabled ? 'the selected and edited routes' : 'the selected route'} against the UP NOAH 100-year flood map…
+                  </p>
+                )}
+                {selectedRoute && !selectedAlternateId && (
+                  <section className="route-edit-panel" aria-label="Edit or suggest an alternate route">
+                    {!routeEditEnabled ? (
+                      <button className="route-edit-button" type="button" onClick={startRouteEditing}>
+                        Adjust route on map
+                      </button>
+                    ) : (
+                      <>
+                        <p>Drag the map handle or tap the map to add a waypoint. Each connected segment will be recalculated.</p>
+                        <div className="route-edit-actions">
+                          <button type="button" onClick={undoRouteEdit} disabled={!waypointHistory.length || routeRecalculating}>Undo</button>
+                          <button type="button" onClick={resetRouteEdit}>Reset</button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!requestAuthenticatedAction('alternate-route')) return
+                              setAlternateSubmitError('')
+                              setIsAlternateDialogOpen(true)
+                            }}
+                            disabled={draftRoute?.source !== 'user_submitted'
+                              || routeRecalculating
+                              || Boolean(routeEditError)
+                              || (!noahFloodFeatures && !noahFloodError)}
+                          >
+                            Submit alternate
+                          </button>
+                        </div>
+                        {routeRecalculating && <p role="status">Recalculating connected route segments…</p>}
+                        {routeEditError && <p className="shelter-route-error" role="alert">{routeEditError}</p>}
+                        {(draftRouteNoahOverlap?.intersects || draftRoute?.intersects_noah_flood) && (
+                          <p className="route-flood-warning" role="alert">
+                            {formatNoahRouteWarning(draftRouteNoahOverlap || {
+                              intersects: true,
+                              hazardLevels: draftRoute.noah_overlap_levels || [],
+                            }, 'edited route')}
+                          </p>
+                        )}
+                        {noahFloodError && <p className="route-flood-status" role="status">{noahFloodError} Flood hazard categories cannot be confirmed.</p>}
+                      </>
+                    )}
+                    {alternateSubmittedMessage && <p className="route-submission-status" role="status">{alternateSubmittedMessage}</p>}
+                  </section>
+                )}
+                {(approvedAlternates.length > 0 || alternateLoadError) && (
+                  <section className="shelter-route-options approved-alternate-list" aria-label="Dispatcher-approved alternate routes">
+                    <h3>Approved community alternates</h3>
+                    {alternateLoadError && <p className="shelter-route-error" role="alert">{alternateLoadError}</p>}
+                    {approvedAlternates.map((alternate) => (
+                      <button
+                        key={alternate.id}
+                        type="button"
+                        className={`shelter-route-option user-alternate-option${String(alternate.id) === String(selectedAlternateId) ? ' selected' : ''}`}
+                        style={{ '--route-color': '#8b5cf6' }}
+                        onClick={() => selectApprovedAlternate(alternate)}
+                      >
+                        <span className="route-option-swatch" style={{ backgroundColor: '#8b5cf6' }} aria-hidden="true" />
+                        <span className="route-option-copy">
+                          <strong>{alternate.label}</strong>
+                          <small>User-submitted · based on tier {alternate.tier} · {formatRouteMetric(alternate)}</small>
+                          <small>{alternate.reason}</small>
+                        </span>
+                        <span className="route-option-tier user-alternate-badge">
+                          {alternate.noah_overlap ? 'FLOOD WARNING' : 'APPROVED'}
+                        </span>
+                      </button>
+                    ))}
+                    {(selectedAlternateNoahOverlap?.intersects || selectedAlternate?.noah_overlap) && (
+                      <p className="route-flood-warning" role="alert">
+                        {formatNoahRouteWarning(selectedAlternateNoahOverlap, 'approved alternate')
+                          || 'The approved alternate intersects the UP NOAH 100-year flood map, but the hazard category is unavailable. Review or adjust the route before travel.'}
+                      </p>
+                    )}
+                  </section>
                 )}
 
                 <section className="shelter-detail-section">
@@ -2774,6 +3218,61 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
           </>
         )}
       </aside>
+      <dialog
+        ref={alternateDialogRef}
+        className="alternate-route-dialog"
+        aria-labelledby="alternate-route-dialog-title"
+        onClose={() => setIsAlternateDialogOpen(false)}
+      >
+        <form className="alternate-route-form" onSubmit={submitAlternateRoute}>
+          <h1 id="alternate-route-dialog-title">Submit alternate route</h1>
+          <p>Dispatcher review is required before other users see this user-submitted path.</p>
+          <label htmlFor="alternate-route-label">Route label</label>
+          <input
+            id="alternate-route-label"
+            name="label"
+            value={alternateLabel}
+            onChange={(event) => setAlternateLabel(event.target.value)}
+            maxLength={120}
+            required
+            autoFocus
+          />
+          <label htmlFor="alternate-route-reason">Reason for this route</label>
+          <textarea
+            id="alternate-route-reason"
+            name="reason"
+            value={alternateReason}
+            onChange={(event) => setAlternateReason(event.target.value)}
+            maxLength={500}
+            required
+            rows={3}
+          />
+          <label htmlFor="alternate-route-notes">Notes (optional)</label>
+          <textarea
+            id="alternate-route-notes"
+            name="notes"
+            value={alternateNotes}
+            onChange={(event) => setAlternateNotes(event.target.value)}
+            maxLength={2000}
+            rows={3}
+          />
+          {(draftRouteNoahOverlap?.intersects || draftRoute?.intersects_noah_flood) && (
+            <p className="route-flood-warning" role="alert">
+              {formatNoahRouteWarning(draftRouteNoahOverlap || {
+                intersects: true,
+                hazardLevels: draftRoute.noah_overlap_levels || [],
+              }, 'edited route')} This warning will be included with your submission.
+            </p>
+          )}
+          {alternateSubmitError && <p className="shelter-route-error" role="alert">{alternateSubmitError}</p>}
+          <div className="alternate-route-form-actions">
+            <button type="button" onClick={() => setIsAlternateDialogOpen(false)}>Cancel</button>
+            <button type="submit" disabled={alternateSubmitting}>
+              {alternateSubmitting ? 'Submitting…' : 'Submit for review'}
+            </button>
+          </div>
+        </form>
+      </dialog>
     </div>
   )
 }

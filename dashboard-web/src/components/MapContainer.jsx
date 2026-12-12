@@ -268,7 +268,11 @@ const MapContainer = ({
   accessibleMapLabel = null,
   enableViewToggle = false,
   children,
-  trackDeviceLocation = true 
+  trackDeviceLocation = true,
+  routeEditEnabled = false,
+  routeWaypoints = [],
+  onRouteWaypointAdd,
+  onRouteWaypointMove,
 }) => {
   const mapContainerRef = useRef(null)
   const mapRef = useRef(null)
@@ -303,13 +307,21 @@ const MapContainer = ({
   const pendingRoadHazardZonesRef = useRef(pendingRoadHazardZones)
   const onMapClickRef = useRef(onMapClick)
   const onMarkerClickRef = useRef(onMarkerClick)
+  const onRouteWaypointAddRef = useRef(onRouteWaypointAdd)
+  const onRouteWaypointMoveRef = useRef(onRouteWaypointMove)
+  const routeEditEnabledRef = useRef(routeEditEnabled)
+  const routeWaypointMarkersRef = useRef([])
   const markersSignature = JSON.stringify(markers)
   const centerSignature = JSON.stringify(center)
   const hazardLayersSignature = useMemo(() => JSON.stringify(hazardLayers), [hazardLayers])
   const roadHazardZonesSignature = JSON.stringify(roadHazardZones)
   const pendingRoadHazardZonesSignature = JSON.stringify(pendingRoadHazardZones)
+  const routeWaypointsSignature = JSON.stringify(routeWaypoints)
   pinnedLocationRef.current = pinnedLocation
   onMarkerClickRef.current = onMarkerClick
+  onRouteWaypointAddRef.current = onRouteWaypointAdd
+  onRouteWaypointMoveRef.current = onRouteWaypointMove
+  routeEditEnabledRef.current = routeEditEnabled
   darkFloodBasemapRef.current = darkFloodBasemap
 
   const updateFloodBasemapTheme = (map, dark) => {
@@ -759,6 +771,10 @@ const MapContainer = ({
           if (target instanceof Element && target.closest('.maplibregl-marker')) return
 
           const { lng, lat } = e.lngLat
+          if (routeEditEnabledRef.current) {
+            onRouteWaypointAddRef.current?.({ latitude: lat, longitude: lng })
+            return
+          }
           if (onMapClickRef.current) {
             onMapClickRef.current({
               latitude: lat,
@@ -993,6 +1009,36 @@ const MapContainer = ({
       routeRef.current = route
     }
   }, [route])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !mapReady) return undefined
+
+    routeWaypointMarkersRef.current.forEach((marker) => marker.remove())
+    routeWaypointMarkersRef.current = []
+    if (!routeEditEnabled) return undefined
+
+    routeWaypoints.forEach((waypoint, index) => {
+      const handle = document.createElement('button')
+      handle.type = 'button'
+      handle.className = 'route-waypoint-handle'
+      handle.setAttribute('aria-label', `Route waypoint ${index + 1}; drag to reroute`)
+      handle.title = `Drag waypoint ${index + 1} to reroute`
+      const marker = new maplibregl.Marker({ element: handle, anchor: 'center', draggable: true })
+        .setLngLat([waypoint.longitude, waypoint.latitude])
+        .addTo(map)
+      marker.on('dragend', () => {
+        const { lng, lat } = marker.getLngLat()
+        onRouteWaypointMoveRef.current?.(index, { latitude: lat, longitude: lng })
+      })
+      routeWaypointMarkersRef.current.push(marker)
+    })
+
+    return () => {
+      routeWaypointMarkersRef.current.forEach((marker) => marker.remove())
+      routeWaypointMarkersRef.current = []
+    }
+  }, [mapReady, routeEditEnabled, routeWaypointsSignature])
 
   useEffect(() => {
     hazardLayersRef.current = hazardLayers

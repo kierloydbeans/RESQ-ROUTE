@@ -290,6 +290,11 @@ export const Dashboard = ({ onLogout }) => {
   const [roadHazardPage, setRoadHazardPage] = useState(0)
   const [roadHazardReviewing, setRoadHazardReviewing] = useState(null)
   const [roadHazardReviewError, setRoadHazardReviewError] = useState('')
+  const [pendingAlternateRoutes, setPendingAlternateRoutes] = useState([])
+  const [alternateRoutesError, setAlternateRoutesError] = useState('')
+  const [alternateRouteReviewMessage, setAlternateRouteReviewMessage] = useState('')
+  const [alternateRouteReviewing, setAlternateRouteReviewing] = useState(null)
+  const [alternateRoutePreview, setAlternateRoutePreview] = useState(null)
   const [roadHazardRejectionTarget, setRoadHazardRejectionTarget] = useState(null)
   const [roadHazardRejectionRemarks, setRoadHazardRejectionRemarks] = useState('')
   const [selectedRoadHazard, setSelectedRoadHazard] = useState(null)
@@ -412,9 +417,9 @@ export const Dashboard = ({ onLogout }) => {
   const hasRightRail = renderedPanels.averageResponse || renderedPanels.vehicles || renderedPanels.rescuers
   const hasCenterPanel = renderedPanels.tacticalMap || renderedPanels.roadHazardReview
   const gridColumns = [
-    ...(hasLeftRail ? ['200px'] : []),
+    ...(hasLeftRail ? ['clamp(160px, 14vw, 220px)'] : []),
     ...(hasCenterPanel ? ['minmax(0, 1fr)'] : []),
-    ...(hasRightRail ? ['213px'] : []),
+    ...(hasRightRail ? ['clamp(170px, 14vw, 220px)'] : []),
   ]
   if (!hasCenterPanel && gridColumns.length > 0) gridColumns.fill('minmax(0, 1fr)')
 
@@ -927,6 +932,52 @@ export const Dashboard = ({ onLogout }) => {
     if (!response.ok) throw new Error(`Pending road hazards could not be loaded (${response.status}).`)
     setPendingRoadHazards(await response.json())
   }, [role])
+
+  const refreshPendingAlternateRoutes = useCallback(async () => {
+    if (!['dispatcher', 'admin'].includes(role)) return
+    const response = await fetch(`${API_BASE_URL}/api/v1/routes/alternates/pending`, { headers: getAuthHeaders() })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data.detail || `Pending alternate routes could not be loaded (${response.status}).`)
+    setPendingAlternateRoutes(Array.isArray(data.routes) ? data.routes : [])
+    setAlternateRoutesError('')
+  }, [role])
+
+  useEffect(() => {
+    if (!['dispatcher', 'admin'].includes(role)) return undefined
+    const loadAlternates = () => {
+      void refreshPendingAlternateRoutes().catch((error) => {
+        setAlternateRoutesError(error instanceof Error ? error.message : 'Pending alternate routes could not be loaded.')
+      })
+    }
+    loadAlternates()
+    const timer = window.setInterval(loadAlternates, 30_000)
+    return () => window.clearInterval(timer)
+  }, [refreshPendingAlternateRoutes, role])
+
+  const reviewAlternateRoute = async (id, status) => {
+    const reviewedRoute = pendingAlternateRoutes.find((route) => String(route.id) === String(id))
+    setAlternateRouteReviewing(id)
+    setAlternateRoutesError('')
+    setAlternateRouteReviewMessage('')
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v1/routes/alternates/${id}/review`, {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ status }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.detail || `Alternate route review failed (${response.status}).`)
+      setPendingAlternateRoutes((current) => current.filter((route) => String(route.id) !== String(id)))
+      setAlternateRoutePreview((current) => String(current?.id) === String(id) ? null : current)
+      setAlternateRouteReviewMessage(status === 'approved'
+        ? `Alternate route "${reviewedRoute?.label || id}" approved and published.`
+        : `Alternate route "${reviewedRoute?.label || id}" rejected.`)
+    } catch (error) {
+      setAlternateRoutesError(error instanceof Error ? error.message : 'Alternate route review failed.')
+    } finally {
+      setAlternateRouteReviewing(null)
+    }
+  }
 
   useEffect(() => {
     void refreshPendingRoadHazards().catch(() => {})
@@ -2261,7 +2312,7 @@ export const Dashboard = ({ onLogout }) => {
               })}
               <span role="status">{hazardPublicationMessage}</span>
             </div>
-            <div className="map-stage" style={{ height: `${mapHeight}px` }}>
+            <div className="map-stage" style={{ '--map-stage-height': `${mapHeight}px` }}>
               <div className="map-legend-static" role="group" aria-label="Map legend">
                 <b>MAP LEGEND</b>
                 <span><i className="legend-swatch marker-alert-flood" /> ALERT · FLOOD</span>
@@ -2280,7 +2331,7 @@ export const Dashboard = ({ onLogout }) => {
                 <span><i className="legend-swatch road-hazard" /> ACTIVE ROAD HAZARD</span>
                 <span><i className="legend-swatch pending-road-hazard" /> PENDING ROAD HAZARD</span>
               </div>
-              <MapContainer hazardLayers={renderedHazardLayers} roadHazardZones={renderedRoadHazardZones} pendingRoadHazardZones={renderedPendingRoadHazards} markers={[...mapMarkers.filter((marker) => showRoadHazards || marker.kind !== 'road-hazard'), ...activeRouteMarkers]} onMarkerClick={handleMapMarkerClick} center={focusedAlertLocation} focusMarkerId={focusedAlertId} selectedAlertCategory={selectedMapAlertCategory} centerRequestKey={focusRequestKey} route={activeEvacuationRoute?.geometry} trackDeviceLocation={false} />
+              <MapContainer hazardLayers={renderedHazardLayers} roadHazardZones={renderedRoadHazardZones} pendingRoadHazardZones={renderedPendingRoadHazards} markers={[...mapMarkers.filter((marker) => showRoadHazards || marker.kind !== 'road-hazard'), ...activeRouteMarkers]} onMarkerClick={handleMapMarkerClick} center={focusedAlertLocation} focusMarkerId={focusedAlertId} selectedAlertCategory={selectedMapAlertCategory} centerRequestKey={focusRequestKey} route={alternateRoutePreview?.geometry || activeEvacuationRoute?.geometry} trackDeviceLocation={false} />
               <div className="ops-map-layer-controls" role="group" aria-label="Map layers">
                 <button type="button" className={`ops-map-layer-button${showNoahHazards ? ' active' : ''}`} aria-pressed={showNoahHazards} onClick={() => setShowNoahHazards((visible) => !visible)} title={`${showNoahHazards ? 'Hide' : 'Show'} UP NOAH disaster hazards`}>
                   <span className="ops-map-layer-swatch noah" aria-hidden="true" />
@@ -2343,6 +2394,57 @@ export const Dashboard = ({ onLogout }) => {
                   </div>
                 </>
               )}
+              <section className="alternate-route-review-queue" aria-label="Pending user-submitted alternate routes">
+                <PanelTitle title="USER ALTERNATE ROUTES" badge={`${pendingAlternateRoutes.length} PENDING`} />
+                {alternateRoutesError && <p className="alternate-route-review-error" role="alert">{alternateRoutesError}</p>}
+                {alternateRouteReviewMessage && <p className="alternate-route-review-success" role="status">{alternateRouteReviewMessage}</p>}
+                {pendingAlternateRoutes.length === 0 ? (
+                  <p className="road-hazard-review-empty">No user-submitted alternate routes awaiting review.</p>
+                ) : (
+                  <div className="alternate-route-review-list">
+                    {pendingAlternateRoutes.map((route) => (
+                      <article className="alternate-route-review-card" key={route.id}>
+                        <div className="alternate-route-review-copy">
+                          <strong>{route.label}</strong>
+                          <small>{route.distance_meters ? `${(Number(route.distance_meters) / 1000).toFixed(1)} km` : 'Distance unavailable'} · {Math.round(Number(route.duration_seconds || 0) / 60)} min · based on tier {route.tier}</small>
+                          <p>{route.reason}</p>
+                          {route.notes && <p>{route.notes}</p>}
+                          <small>Submitted by {route.submitted_by || 'user'} · {route.source}</small>
+                          {route.noah_overlap && <span className="alternate-route-flood-warning">UP NOAH flood overlap warning</span>}
+                          <button
+                            type="button"
+                            className="alternate-route-preview-button"
+                            aria-pressed={String(alternateRoutePreview?.id) === String(route.id)}
+                            onClick={() => setAlternateRoutePreview((current) => String(current?.id) === String(route.id) ? null : route)}
+                          >
+                            {String(alternateRoutePreview?.id) === String(route.id) ? 'Hide map preview' : 'Preview on map'}
+                          </button>
+                        </div>
+                        <div className="alternate-route-review-actions">
+                          <button
+                            type="button"
+                            className="alternate-route-approve-button"
+                            disabled={alternateRouteReviewing !== null}
+                            aria-label={`Approve alternate route: ${route.label}`}
+                            onClick={() => reviewAlternateRoute(route.id, 'approved')}
+                          >
+                            {String(alternateRouteReviewing) === String(route.id) ? 'Processing…' : 'Approve alternate'}
+                          </button>
+                          <button
+                            type="button"
+                            className="alternate-route-reject-button"
+                            disabled={alternateRouteReviewing !== null}
+                            aria-label={`Reject alternate route: ${route.label}`}
+                            onClick={() => reviewAlternateRoute(route.id, 'rejected')}
+                          >
+                            Reject alternate
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
             </section>
           )}
         </main>}
