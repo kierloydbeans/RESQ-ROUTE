@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .api.v1 import alternate_routes, auth, shelters, inventory, hazards, road_hazards, routing, center_coordinator, coordinator_dashboard, admin_dashboard, audit_logs, predictions, operations, rescuers, rbac, voice_command
+from .api import weather
 from .api.websockets import telemetry
 from .core.config import settings
 from .db.base import init_db
@@ -38,6 +39,7 @@ api.include_router(routing.router, prefix="/api/v1/routing", tags=["routing"])
 api.include_router(alternate_routes.router, prefix="/api/v1/routes", tags=["alternate-routes"])
 api.include_router(voice_command.router, prefix="/api/v1", tags=["voice-command"])
 api.include_router(telemetry.router, tags=["websockets"])
+api.include_router(weather.router, prefix="/api/weather", tags=["weather"])
 # app.include_router(auth.router, prefix="/api/v1/auth", tags=["rescuers"])
 
 @api.on_event("startup")

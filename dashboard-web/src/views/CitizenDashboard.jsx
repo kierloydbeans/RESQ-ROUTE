@@ -9,7 +9,7 @@ import RoadHazardReportForm from '../components/RoadHazardReportForm'
 import { parseImageUrls } from '../components/CenterImageManager'
 import Logo from '../components/Logo'
 import { formatNoahRouteWarning, getNoahRouteOverlap, routeLengthMeters } from '../lib/routeGeometry'
-import { Accessibility, CheckCircle2, ChevronDown, CircleHelp, Clock3, Construction, Layers, LockKeyhole, MapPin, Menu, QrCode, ScanSearch, UploadCloud } from 'lucide-react'
+import { Accessibility, CheckCircle2, ChevronDown, CircleHelp, Clock3, CloudRain, Construction, Droplets, Gauge, Layers, LockKeyhole, MapPin, Menu, QrCode, ScanSearch, Thermometer, UploadCloud, Wind } from 'lucide-react'
 import QRCode from 'qrcode'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import "../styles/citizen-console.css";
@@ -208,6 +208,112 @@ const routeTierLabel = (route) => {
   return 'ROUTE OPTION'
 }
 
+const weatherCodeLabel = (code) => {
+  if (code === 0) return 'Clear'
+  if ([1, 2, 3].includes(Number(code))) return 'Cloudy'
+  if ([45, 48].includes(Number(code))) return 'Misty'
+  if ([51, 53, 55, 56, 57].includes(Number(code))) return 'Drizzle'
+  if ([61, 63, 65, 66, 67, 80, 81, 82].includes(Number(code))) return 'Rain'
+  if ([95, 96, 99].includes(Number(code))) return 'Storm'
+  return 'Weather'
+}
+
+const formatWeatherHour = (value) => {
+  if (!value) return '--'
+  return new Intl.DateTimeFormat('en-PH', { hour: 'numeric', hour12: true }).format(new Date(value))
+}
+
+const formatWeatherDay = (value) => {
+  if (!value) return '--'
+  return new Intl.DateTimeFormat('en-PH', { weekday: 'short' }).format(new Date(`${value}T12:00:00`))
+}
+
+const WeatherWidget = ({ summary, status, error, isOpen, onToggle }) => {
+  const aws = summary?.aws
+  const hourly = summary?.forecast?.hourly || {}
+  const daily = summary?.forecast?.daily || {}
+  const currentRisk = summary?.advisories?.current || { label: 'Loading', level: 'unknown' }
+  const upcoming = summary?.advisories?.upcoming || { label: 'Loading', level: 'unknown' }
+  const updatedAt = aws?.observed_at || summary?.generated_at
+  const metric = (value, suffix = '') => value === null || value === undefined ? '--' : `${value}${suffix}`
+
+  return (
+    <section className={`citizen-weather-widget${isOpen ? ' is-open' : ''}`} aria-label="Weather and flood risk">
+      <button type="button" className="citizen-weather-toggle" onClick={onToggle} aria-expanded={isOpen}>
+        <span className="citizen-weather-title"><CloudRain size={16} aria-hidden="true" />Weather &amp; Flood Risk</span>
+        <span className={`citizen-weather-risk citizen-weather-risk-${currentRisk.level}`}>{currentRisk.label}</span>
+        <ChevronDown size={14} className="citizen-weather-chevron" aria-hidden="true" />
+      </button>
+      {isOpen && (
+        <div className="citizen-weather-panel">
+          {status === 'loading' && <p className="citizen-weather-status" role="status">Loading live weather…</p>}
+          {error && <p className="citizen-weather-status is-error" role="alert">{error}</p>}
+          {summary && (
+            <>
+              <div className="citizen-weather-observed">
+                <div className="citizen-weather-observed-heading"><strong>Observed conditions</strong><span>{aws?.station || 'Science Garden, QC'}</span></div>
+                <div className="citizen-weather-metrics">
+                  <span tabIndex="0" title="Air temperature measured by the PAGASA AWS." aria-label={`Temperature: ${metric(aws?.temperature_c, '°C')}`}><Thermometer size={13} aria-hidden="true" />{metric(aws?.temperature_c, '°C')}</span>
+                  <span tabIndex="0" title="Relative humidity: the amount of moisture in the air." aria-label={`Relative humidity: ${metric(aws?.humidity_percent, '%')}`}><Droplets size={13} aria-hidden="true" />{metric(aws?.humidity_percent, '%')}</span>
+                  <span tabIndex="0" title="Wind speed at the PAGASA station, in kilometers per hour." aria-label={`Wind speed: ${metric(aws?.wind_speed, ' km/hr')}`}><Wind size={13} aria-hidden="true" />{metric(aws?.wind_speed, ' km/hr')}</span>
+                  <span tabIndex="0" title="Atmospheric pressure at the station, measured in hectopascals." aria-label={`Atmospheric pressure: ${metric(aws?.pressure_hpa, ' hPa')}`}><Gauge size={13} aria-hidden="true" />{metric(aws?.pressure_hpa, ' hPa')}</span>
+                </div>
+                <div className="citizen-weather-advisories">
+                  <span>Now <strong className={`citizen-weather-risk-text-${currentRisk.level}`}>{currentRisk.label}</strong> · {metric(aws?.precipitation_mm_hr, ' mm/hr')}</span>
+                  <span>Next 6h <strong className={`citizen-weather-risk-text-${upcoming.level}`}>{upcoming.label}</strong> · {metric(upcoming.max_probability, '%')}</span>
+                </div>
+              </div>
+              <div className="citizen-weather-forecast-block">
+                <div className="citizen-weather-section-title">Next 6 hours</div>
+                <div className="citizen-weather-hourly-strip">
+                  {(hourly.time || []).slice(0, 6).map((time, index) => (
+                    <div className="citizen-weather-hour" key={time} tabIndex="0" title={`${formatWeatherHour(time)} forecast: ${weatherCodeLabel(hourly.weather_code?.[index])}, ${metric(hourly.temperature_2m?.[index], '°')}, ${metric(hourly.precipitation_probability?.[index], '%')} chance of rain.`} aria-label={`${formatWeatherHour(time)} forecast: ${weatherCodeLabel(hourly.weather_code?.[index])}, temperature ${metric(hourly.temperature_2m?.[index], '°')}, rain probability ${metric(hourly.precipitation_probability?.[index], '%')}`}>
+                      <span>{formatWeatherHour(time)}</span>
+                      <CloudRain size={14} aria-label={weatherCodeLabel(hourly.weather_code?.[index])} />
+                      <strong>{metric(hourly.temperature_2m?.[index], '°')}</strong>
+                      <small>{metric(hourly.precipitation_probability?.[index], '%')}</small>
+                    </div>
+                  ))}
+                </div>
+                <div className="citizen-weather-section-title">3-day outlook</div>
+                <div className="citizen-weather-daily-strip">
+                  {(daily.time || []).slice(0, 3).map((day, index) => (
+                    <div className="citizen-weather-day" key={day} tabIndex="0" title={`${formatWeatherDay(day)} forecast: ${weatherCodeLabel(daily.weather_code?.[index])}, high ${metric(daily.temperature_2m_max?.[index], '°')}, low ${metric(daily.temperature_2m_min?.[index], '°')}, ${metric(daily.precipitation_sum?.[index], ' mm')} total precipitation.`} aria-label={`${formatWeatherDay(day)} forecast: ${weatherCodeLabel(daily.weather_code?.[index])}, high ${metric(daily.temperature_2m_max?.[index], '°')}, low ${metric(daily.temperature_2m_min?.[index], '°')}, total precipitation ${metric(daily.precipitation_sum?.[index], ' mm')}`}>
+                      <strong>{formatWeatherDay(day)}</strong>
+                      <span>{weatherCodeLabel(daily.weather_code?.[index])}</span>
+                      <b>{metric(daily.temperature_2m_max?.[index], '°')} / {metric(daily.temperature_2m_min?.[index], '°')}</b>
+                      <small><Droplets size={11} aria-hidden="true" />{metric(daily.precipitation_sum?.[index], ' mm')}</small>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <p className="citizen-weather-attribution">{summary.stale ? 'Cached update · ' : ''}PAGASA AWS: Science Garden, QC · Forecast: Open-Meteo (CC BY 4.0) · Updated {updatedAt ? new Date(updatedAt).toLocaleString('en-PH') : '—'}</p>
+              <details className="citizen-weather-methodology">
+                <summary>How did we come up with this forecast?</summary>
+                <div className="citizen-weather-methodology-body">
+                  <p><strong>In plain language:</strong> We combine a live nearby observation with a short-range forecast. This is guidance for South Caloocan and vicinity, not a replacement for an official warning.</p>
+                  <ol>
+                    <li><strong>What is happening now:</strong> PAGASA’s Science Garden AWS provides the observed temperature, humidity, wind, pressure, and rainfall rate.</li>
+                    <li><strong>What may happen next:</strong> Open-Meteo provides the hourly rain probability, expected rainfall, temperature, wind, and the 3-day outlook. The next-6-hour alert uses the highest rain probability and total expected rainfall in that window.</li>
+                    <li><strong>Flood context:</strong> UP NOAH’s existing published hazard layers show longer-term flood susceptibility. Weather conditions can change quickly, so check official advisories before travelling.</li>
+                  </ol>
+                  <p className="citizen-weather-references"><strong>References</strong></p>
+                  <ul className="citizen-weather-reference-list">
+                    <li><a href="https://bagong.pagasa.dost.gov.ph/automated-weather-station" target="_blank" rel="noreferrer">PAGASA Automated Weather Stations</a></li>
+                    <li><a href="https://open-meteo.com/en/docs" target="_blank" rel="noreferrer">Open-Meteo forecast documentation</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a></li>
+                    <li><a href="https://noah.up.edu.ph/" target="_blank" rel="noreferrer">UP NOAH flood hazard information</a></li>
+                  </ul>
+                </div>
+              </details>
+            </>
+          )}
+          {status === 'ready' && !summary && <p className="citizen-weather-status" role="status">Weather data is unavailable.</p>}
+        </div>
+      )}
+    </section>
+  )
+}
+
 const toRouteFeatureCollection = (routes, selectedRouteId) => ({
   type: 'FeatureCollection',
   features: routes
@@ -303,7 +409,7 @@ const getReadablePinnedLocation = (location, centers) => {
 }
 
 export const CitizenDashboard = ({ auth, onLogout }) => {
-  const { isDark } = useTheme()
+  const { isDark, toggleTheme } = useTheme()
   const navigate = useNavigate()
   const [latestGps, setLatestGps] = useState(null)
   const [isQrDialogOpen, setIsQrDialogOpen] = useState(false)
@@ -323,6 +429,10 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
   const [noahFloodError, setNoahFloodError] = useState('')
   const [noahHazardFilter, setNoahHazardFilter] = useState('hide')
   const [isNoahFilterOpen, setIsNoahFilterOpen] = useState(false)
+  const [weatherSummary, setWeatherSummary] = useState(null)
+  const [weatherStatus, setWeatherStatus] = useState('loading')
+  const [weatherError, setWeatherError] = useState('')
+  const [isWeatherOpen, setIsWeatherOpen] = useState(false)
   const [selectedCenter, setSelectedCenter] = useState(null)
   const [photoIndex, setPhotoIndex] = useState(0)
   const photoDialogRef = useRef(null)
@@ -380,6 +490,35 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
       ? getNoahRouteOverlap(draftRoute.geometry.coordinates, noahFloodFeatures)
       : null
   ), [draftRoute?.geometry, noahFloodFeatures])
+  useEffect(() => {
+    const controller = new AbortController()
+    let isCurrent = true
+
+    const loadWeather = async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/weather/summary`, { signal: controller.signal })
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(data.detail || `Weather request failed (${response.status}).`)
+        if (!isCurrent) return
+        setWeatherSummary(data)
+        setWeatherStatus('ready')
+        setWeatherError('')
+      } catch (error) {
+        if (!isCurrent || error.name === 'AbortError') return
+        setWeatherStatus('error')
+        setWeatherError('Live weather is temporarily unavailable.')
+      }
+    }
+
+    void loadWeather()
+    const refreshTimer = window.setInterval(loadWeather, 15 * 60 * 1000)
+    return () => {
+      isCurrent = false
+      controller.abort()
+      window.clearInterval(refreshTimer)
+    }
+  }, [])
+
   const isFloodLayerVisible = noahHazardFilter !== 'hide'
   const publishedGridIds = JSON.stringify(publishedHazardLayers.map((layer) => String(layer.source_grid_id)).sort())
   const visiblePublishedHazardLayers = useMemo(() => {
@@ -735,6 +874,7 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
   const ignoreShelterSheetClickRef = useRef(false)
   const [activeTab, setActiveTab] = useState('shelters')
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false)
+  const [isProfileMenuClosing, setIsProfileMenuClosing] = useState(false)
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [isSettingsLoading, setIsSettingsLoading] = useState(false)
   const [isSettingsLoaded, setIsSettingsLoaded] = useState(false)
@@ -762,6 +902,8 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
   const [copyFeedback, setCopyFeedback] = useState('')
   const [isAuthPromptOpen, setIsAuthPromptOpen] = useState(false)
   const profileMenuRef = useRef(null)
+  const mobileProfileMenuRef = useRef(null)
+  const profileMenuCloseTimerRef = useRef(null)
   const sharedCenterHandledRef = useRef(null)
 
   useEffect(() => {
@@ -866,10 +1008,17 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
     if (!isProfileMenuOpen) return undefined
 
     const closeOnOutsideClick = (event) => {
-      if (!profileMenuRef.current?.contains(event.target)) setIsProfileMenuOpen(false)
+      const insideDesktopMenu = profileMenuRef.current?.contains(event.target)
+      const insideMobileMenu = mobileProfileMenuRef.current?.contains(event.target)
+      if (!insideDesktopMenu && !insideMobileMenu) {
+        if (window.matchMedia('(max-width: 768px)').matches) closeProfileMenu()
+        else setIsProfileMenuOpen(false)
+      }
     }
     const closeOnEscape = (event) => {
-      if (event.key === 'Escape') setIsProfileMenuOpen(false)
+      if (event.key !== 'Escape') return
+      if (window.matchMedia('(max-width: 768px)').matches) closeProfileMenu()
+      else setIsProfileMenuOpen(false)
     }
 
     document.addEventListener('pointerdown', closeOnOutsideClick)
@@ -879,6 +1028,22 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
       document.removeEventListener('keydown', closeOnEscape)
     }
   }, [isProfileMenuOpen])
+
+  useEffect(() => () => window.clearTimeout(profileMenuCloseTimerRef.current), [])
+
+  const closeProfileMenu = (immediate = false) => {
+    window.clearTimeout(profileMenuCloseTimerRef.current)
+    if (immediate) {
+      setIsProfileMenuClosing(false)
+      setIsProfileMenuOpen(false)
+      return
+    }
+    setIsProfileMenuClosing(true)
+    profileMenuCloseTimerRef.current = window.setTimeout(() => {
+      setIsProfileMenuClosing(false)
+      setIsProfileMenuOpen(false)
+    }, 180)
+  }
 
   useEffect(() => {
     if (!isSettingsOpen) return undefined
@@ -890,7 +1055,7 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
   }, [isSettingsOpen])
 
   const handleOpenSettings = async () => {
-    setIsProfileMenuOpen(false)
+    closeProfileMenu(true)
     setIsSettingsOpen(true)
     setIsSettingsLoading(true)
     setIsSettingsLoaded(false)
@@ -1431,6 +1596,15 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
   const handleOpenRoadHazardReport = () => {
     if (!requestAuthenticatedAction('report-road-hazard')) return
     setActiveTab('road-hazard')
+  }
+
+  const handleOpenSheltersTab = () => {
+    if (activeTab === 'alert' || activeTab === 'road-hazard') {
+      handleCloseReport({ clearShelterSelection: true })
+      return
+    }
+    setActiveTab('shelters')
+    handleCloseDetail()
   }
 
   const handleVoiceCommandAction = (action, context = {}) => {
@@ -1989,7 +2163,7 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
         </aside>
       )}
       {/* 1. Background Map */}
-      <div className={`citizen-map-canvas ${activeTab === 'shelters' && isShelterPanelCollapsed ? 'panel-collapsed' : ''}${noahHazardFilter !== 'hide' ? ' has-flood-layer' : ''}`}>
+      <div className={`citizen-map-canvas ${activeTab === 'shelters' && isShelterPanelCollapsed ? 'panel-collapsed' : ''}${isFloodLayerVisible ? ' has-flood-layer' : ''}`}>
         <MapContainer
           darkFloodBasemap={isDark && isFloodLayerVisible}
           hazardLayers={visiblePublishedHazardLayers}
@@ -2016,6 +2190,13 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
           accessibleMapLabel="Evacuation map. Use the nearby evacuation centers list to select a center."
           enableViewToggle
         >
+        <WeatherWidget
+          summary={weatherSummary}
+          status={weatherStatus}
+          error={weatherError}
+          isOpen={isWeatherOpen}
+          onToggle={() => setIsWeatherOpen((open) => !open)}
+        />
         <details className="citizen-map-layer-controls">
           <summary aria-label="Map layers" title="Map layers"><Layers size={20} aria-hidden="true" /></summary>
           <div className="citizen-map-layer-panel">
@@ -2064,7 +2245,7 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
                     type="button"
                     className={`citizen-map-layer-button citizen-noah-filter-button${noahHazardFilter === value ? ' active' : ''}`}
                     aria-pressed={noahHazardFilter === value}
-                    onClick={() => setNoahHazardFilter(value)}
+              onClick={() => { setIsWeatherNoahHighlightOn(false); setNoahHazardFilter(value) }}
                     title={`${label} UP NOAH disaster hazards`}
                   >
                     {label}
@@ -2112,14 +2293,7 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
               aria-label="Evacuation centers"
               aria-pressed={activeTab === 'shelters'}
               title="Evacuation Centers"
-              onClick={() => {
-                if (activeTab === 'alert' || activeTab === 'road-hazard') {
-                  handleCloseReport({ clearShelterSelection: true })
-                } else {
-                  setActiveTab('shelters')
-                  handleCloseDetail()
-                }
-              }}
+              onClick={handleOpenSheltersTab}
             >
               <Icons.Shelter /> <span>Evacuation Centers</span>
             </button>
@@ -2197,6 +2371,103 @@ export const CitizenDashboard = ({ auth, onLogout }) => {
           )}
         </div>
       </div>
+
+      <nav className="citizen-mobile-bottom-nav" aria-label="Citizen actions">
+        <button
+          type="button"
+          className={`citizen-mobile-nav-item${activeTab === 'shelters' ? ' active' : ''}`}
+          aria-pressed={activeTab === 'shelters'}
+          onClick={handleOpenSheltersTab}
+        >
+          <Icons.Shelter aria-hidden="true" />
+          <span>Shelters</span>
+        </button>
+        <button
+          type="button"
+          className={`citizen-mobile-nav-item hazard${activeTab === 'road-hazard' ? ' active' : ''}`}
+          aria-pressed={activeTab === 'road-hazard'}
+          onClick={handleOpenRoadHazardReport}
+        >
+          <Construction size={20} aria-hidden="true" />
+          <span>Hazard</span>
+        </button>
+        <button
+          type="button"
+          className={`citizen-mobile-nav-item sos${activeTab === 'alert' ? ' active' : ''}`}
+          aria-pressed={activeTab === 'alert'}
+          onClick={handleOpenEmergencyReport}
+        >
+          <Icons.Alert />
+          <span>SOS</span>
+        </button>
+        <button
+          type="button"
+          className={`citizen-mobile-nav-item${isWeatherOpen ? ' active' : ''}`}
+          aria-pressed={isWeatherOpen}
+          onClick={() => setIsWeatherOpen((open) => !open)}
+        >
+          <CloudRain size={20} aria-hidden="true" />
+          <span>Weather</span>
+        </button>
+        <div className="citizen-mobile-profile-nav" ref={mobileProfileMenuRef}>
+          <button
+            type="button"
+            className={`citizen-mobile-nav-item${isProfileMenuOpen ? ' active' : ''}`}
+            aria-expanded={isProfileMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => {
+              if (isProfileMenuOpen) {
+                closeProfileMenu()
+                return
+              }
+              window.clearTimeout(profileMenuCloseTimerRef.current)
+              setIsProfileMenuClosing(false)
+              setIsProfileMenuOpen(true)
+            }}
+          >
+            <span className="citizen-mobile-profile-avatar" aria-hidden="true">
+              {profileUser?.profile_picture_url && !profilePictureError
+                ? <img src={profileUser.profile_picture_url} alt="" onError={() => setProfilePictureError(true)} />
+                : displayName.charAt(0).toUpperCase()}
+            </span>
+            <span>You</span>
+          </button>
+          {isProfileMenuOpen && (
+            <div
+              className={`citizen-mobile-profile-sheet-layer${isProfileMenuClosing ? ' is-closing' : ''}`}
+              onPointerDown={(event) => {
+                if (event.target === event.currentTarget) closeProfileMenu()
+              }}
+            >
+              <section className="citizen-mobile-profile-sheet" role="dialog" aria-modal="true" aria-labelledby="citizen-mobile-profile-title">
+                <div className="citizen-mobile-profile-sheet-header">
+                  <div>
+                    <strong id="citizen-mobile-profile-title">{displayName}</strong>
+                    <span>{displayRole}</span>
+                  </div>
+                  <button type="button" className="citizen-mobile-profile-close" aria-label="Close account menu" onClick={() => closeProfileMenu()}>
+                    <Icons.Close />
+                  </button>
+                </div>
+                <div className="citizen-mobile-profile-sheet-actions">
+                  <button type="button" onClick={handleOpenSettings}>Settings</button>
+                  <button type="button" onClick={toggleTheme}>Use {isDark ? 'light' : 'dark'} mode</button>
+                  <button
+                    type="button"
+                    className="is-danger"
+                    onClick={() => {
+                      closeProfileMenu(true)
+                      onLogout?.()
+                    }}
+                  >
+                    Logout
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
+        </div>
+      </nav>
 
       {isSettingsOpen && (
         <div
