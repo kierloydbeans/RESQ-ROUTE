@@ -38,6 +38,10 @@ OPEN_METEO_PARAMS = {
 
 _cache: dict[str, dict[str, Any]] = {}
 _cache_lock = asyncio.Lock()
+_source_locks = {
+    "pagasa_aws": asyncio.Lock(),
+    "open_meteo": asyncio.Lock(),
+}
 
 
 def _timestamp() -> str:
@@ -196,28 +200,39 @@ async def _fetch_open_meteo(client: httpx.AsyncClient) -> dict[str, Any]:
 
 
 async def _load_source(source: str, fetcher: Any, client: httpx.AsyncClient) -> tuple[Any, bool, str | None]:
-    if _cache_is_fresh(source):
-        return _cached(source), False, None
-    last_error: Exception | None = None
-    for attempt in range(2):
-        try:
-            payload = await fetcher(client)
-            await _save_cache(source, payload)
-            return payload, False, None
-        except (httpx.HTTPError, asyncio.TimeoutError, OSError, ValueError, KeyError, TypeError) as error:
-            last_error = error
-            if attempt == 0:
-                await asyncio.sleep(0.35)
+    async with _source_locks[source]:
+        # Re-check after acquiring the lock so concurrent requests share one
+        # provider call instead of multiplying traffic during a cold start or
+        # cache refresh.
+        if _cache_is_fresh(source):
+            return _cached(source), False, None
 
-    if isinstance(last_error, httpx.HTTPStatusError):
-        error_message = f"HTTP {last_error.response.status_code} from provider"
-    else:
-        error_message = str(last_error) or "source request failed"
-    logger.warning("Weather source %s failed after retry: %s", source, error_message)
-    fallback = _cached(source)
-    if fallback is not None:
-        return fallback, True, error_message
-    return None, True, error_message
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                payload = await fetcher(client)
+                await _save_cache(source, payload)
+                return payload, False, None
+            except (httpx.HTTPError, asyncio.TimeoutError, OSError, ValueError, KeyError, TypeError) as error:
+                last_error = error
+                # Retrying a rate-limited request only increases the provider's
+                # quota pressure. HTTP 429 is returned immediately and the
+                # cached payload below remains the source of truth when one
+                # exists.
+                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429:
+                    break
+                if attempt == 0:
+                    await asyncio.sleep(0.35)
+
+        if isinstance(last_error, httpx.HTTPStatusError):
+            error_message = f"HTTP {last_error.response.status_code} from provider"
+        else:
+            error_message = str(last_error) or "source request failed"
+        logger.warning("Weather source %s failed after retry: %s", source, error_message)
+        fallback = _cached(source)
+        if fallback is not None:
+            return fallback, True, error_message
+        return None, True, error_message
 
 
 def _rainfall_risk(precipitation_mm_hr: float | None) -> dict[str, str]:
