@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter
@@ -22,6 +23,7 @@ CACHE_TTL_SECONDS = 15 * 60
 AWS_SITE_NAME = "Science Garden, Quezon City"
 AWS_SITE_ID = "98"
 SCOPE = "South Caloocan and vicinity"
+FORECAST_TIMEZONE = ZoneInfo("Asia/Manila")
 
 OPEN_METEO_PARAMS = {
     "latitude": 14.657,
@@ -212,12 +214,33 @@ def _rainfall_risk(precipitation_mm_hr: float | None) -> dict[str, str]:
     return {"label": label, "level": level}
 
 
+def _next_hour_indexes(hourly: dict[str, Any], count: int = 6) -> list[int]:
+    times = hourly.get("time") or []
+    now = datetime.now(FORECAST_TIMEZONE).replace(tzinfo=None)
+    indexes: list[int] = []
+    for index, value in enumerate(times):
+        try:
+            forecast_time = datetime.fromisoformat(str(value))
+            if forecast_time.tzinfo:
+                forecast_time = forecast_time.astimezone(FORECAST_TIMEZONE).replace(tzinfo=None)
+            if forecast_time > now:
+                indexes.append(index)
+        except (TypeError, ValueError):
+            continue
+        if len(indexes) == count:
+            break
+    return indexes
+
+
 def _forecast_advisory(forecast: dict[str, Any] | None) -> dict[str, Any]:
     if not forecast:
         return {"label": "Unavailable", "level": "unknown", "hours": 6, "max_probability": None, "rain_sum_mm": None}
     hourly = forecast.get("hourly", {})
-    probabilities = (hourly.get("precipitation_probability") or [])[:6]
-    precipitation = (hourly.get("precipitation") or [])[:6]
+    probability_values = hourly.get("precipitation_probability") or []
+    precipitation_values = hourly.get("precipitation") or []
+    indexes = [index for index in _next_hour_indexes(hourly) if index < len(probability_values) and index < len(precipitation_values)]
+    probabilities = [probability_values[index] for index in indexes]
+    precipitation = [precipitation_values[index] for index in indexes]
     max_probability = max((value for value in probabilities if isinstance(value, (int, float))), default=0)
     rain_sum = sum(value for value in precipitation if isinstance(value, (int, float)))
     if max_probability >= 70 or rain_sum >= 5:

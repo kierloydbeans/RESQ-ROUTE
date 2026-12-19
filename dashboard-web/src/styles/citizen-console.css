@@ -1086,9 +1086,9 @@
   gap: 8px;
 }
 .citizen-weather-widget {
-  position: absolute;
-  top: 16px;
-  right: 16px;
+  position: fixed;
+  top: calc(var(--citizen-header-bottom, 76px) + 10px);
+  right: 72px;
   z-index: 7;
   width: min(360px, calc(100vw - 32px));
   overflow: hidden;
@@ -2908,5 +2908,17 @@
 
   .citizen-mobile-nav-item.sos {
     margin-inline: 4px;
+  }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .citizen-weather-widget {
+    transition: transform 180ms ease, box-shadow 180ms ease;
+  }
+
+  .citizen-weather-widget:hover,
+  .citizen-weather-widget:focus-within {
+    transform: translateY(-1px);
+    box-shadow: 0 12px 30px rgba(2, 6, 23, .36);
   }
 }

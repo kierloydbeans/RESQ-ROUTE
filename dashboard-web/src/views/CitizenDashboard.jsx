@@ -218,9 +218,11 @@ const weatherCodeLabel = (code) => {
   return 'Weather'
 }
 
+const parseWeatherHour = (value) => new Date(`${value}:00+08:00`)
+
 const formatWeatherHour = (value) => {
   if (!value) return '--'
-  return new Intl.DateTimeFormat('en-PH', { hour: 'numeric', hour12: true }).format(new Date(value))
+  return new Intl.DateTimeFormat('en-PH', { hour: 'numeric', hour12: true }).format(parseWeatherHour(value))
 }
 
 const formatWeatherDay = (value) => {
@@ -228,10 +230,21 @@ const formatWeatherDay = (value) => {
   return new Intl.DateTimeFormat('en-PH', { weekday: 'short' }).format(new Date(`${value}T12:00:00`))
 }
 
+const nextWeatherHourIndexes = (times = []) => {
+  const now = Date.now()
+  const futureIndexes = times.reduce((indexes, time, index) => {
+    const timestamp = parseWeatherHour(time).getTime()
+    if (Number.isFinite(timestamp) && timestamp > now) indexes.push(index)
+    return indexes
+  }, [])
+  return (futureIndexes.length ? futureIndexes : times.map((_, index) => index)).slice(0, 6)
+}
+
 const WeatherWidget = ({ summary, status, error, isOpen, onToggle }) => {
   const aws = summary?.aws
   const hourly = summary?.forecast?.hourly || {}
   const daily = summary?.forecast?.daily || {}
+  const hourlyIndexes = nextWeatherHourIndexes(hourly.time || [])
   const currentRisk = summary?.advisories?.current || { label: 'Loading', level: 'unknown' }
   const upcoming = summary?.advisories?.upcoming || { label: 'Loading', level: 'unknown' }
   const updatedAt = aws?.observed_at || summary?.generated_at
@@ -266,14 +279,17 @@ const WeatherWidget = ({ summary, status, error, isOpen, onToggle }) => {
               <div className="citizen-weather-forecast-block">
                 <div className="citizen-weather-section-title">Next 6 hours</div>
                 <div className="citizen-weather-hourly-strip">
-                  {(hourly.time || []).slice(0, 6).map((time, index) => (
+                  {hourlyIndexes.map((index) => {
+                    const time = hourly.time[index]
+                    return (
                     <div className="citizen-weather-hour" key={time} tabIndex="0" title={`${formatWeatherHour(time)} forecast: ${weatherCodeLabel(hourly.weather_code?.[index])}, ${metric(hourly.temperature_2m?.[index], '°')}, ${metric(hourly.precipitation_probability?.[index], '%')} chance of rain.`} aria-label={`${formatWeatherHour(time)} forecast: ${weatherCodeLabel(hourly.weather_code?.[index])}, temperature ${metric(hourly.temperature_2m?.[index], '°')}, rain probability ${metric(hourly.precipitation_probability?.[index], '%')}`}>
                       <span>{formatWeatherHour(time)}</span>
                       <CloudRain size={14} aria-label={weatherCodeLabel(hourly.weather_code?.[index])} />
                       <strong>{metric(hourly.temperature_2m?.[index], '°')}</strong>
                       <small>{metric(hourly.precipitation_probability?.[index], '%')}</small>
                     </div>
-                  ))}
+                    )
+                  })}
                 </div>
                 <div className="citizen-weather-section-title">3-day outlook</div>
                 <div className="citizen-weather-daily-strip">
