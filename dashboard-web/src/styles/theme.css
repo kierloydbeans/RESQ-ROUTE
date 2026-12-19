@@ -6,6 +6,9 @@
   --ops-text: #e7edf5;
   --ops-muted: #a9b5c7;
   --ops-red: #f23e4f;
+  --auth-red: #f23e4f;
+  --auth-red-deep: #8f1d2c;
+  --auth-gold: #d77a2a;
   --ops-green: #00d6a0;
   --ops-amber: #f4b21b;
   --ops-blue: #50a8ff;
@@ -39,6 +42,9 @@
   --ops-border: #cbd5df;
   --ops-text: #17212b;
   --ops-muted: #607080;
+  --auth-red: #c52222;
+  --auth-red-deep: #7e1f2c;
+  --auth-gold: #d16f1f;
   --ops-icon-bg: #fef2f2;
   --ops-rail-metric-bg: var(--ops-surface-2);
   --ops-report-border: #0e7490;

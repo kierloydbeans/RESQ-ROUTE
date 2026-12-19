@@ -261,7 +261,7 @@ const LandingPage = () => {
         <span>RESQ<span>-</span>ROUTE</span>
       </Link>
       <p>Community safety, connected.</p>
-      <div><Link to="/login">Sign in</Link><Link to="/register">Create an account</Link></div>
+      <div><Link to="/login">Sign in</Link><Link to="/register">Create an account</Link><Link to="/service/login">Service team sign in</Link></div>
       <small>© {new Date().getFullYear()} RESQ-ROUTE. Built for safer communities.</small>
     </footer>
   </main>

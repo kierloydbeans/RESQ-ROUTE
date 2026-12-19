@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react'
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
+import React, { useEffect, useRef, useState } from 'react'
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Admin, Resource, Layout } from 'react-admin'
 import { dataProvider } from './dataProvider'
 import { authProvider } from './authProvider'
@@ -12,11 +12,13 @@ import LandingPage from './views/LandingPage'
 import Register from './views/Register'
 import RescuerDashboard from './views/RescuerDashboard'
 import ResetPassword from './views/ResetPassword'
+import ForgotPassword from './views/ForgotPassword'
 import CitizenDashboard from './views/CitizenDashboard'
 import { theme } from './theme'
 import { ThemeProvider, useTheme } from './ThemeContext'
 import { SlidersHorizontal, Sparkles } from 'lucide-react'
 import RescueErrorScreen from './components/RescueErrorScreen'
+import { getLoginPath, getTokenExpiryTime } from './lib/session'
 
 const GlobalThemeToggle = () => {
   const { isDark, toggleTheme } = useTheme()
@@ -97,6 +99,82 @@ const AppLayout = (props) => (
   <Layout {...props} sidebar={() => null} appBar={() => null} error={RescueErrorScreen} />
 )
 
+const SessionExpiryHandler = () => {
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    let expiryTimer
+
+    const readAuth = () => {
+      try {
+        return JSON.parse(localStorage.getItem('auth') || 'null')
+      } catch {
+        localStorage.removeItem('auth')
+        return null
+      }
+    }
+
+    const checkExpiry = () => {
+      window.clearTimeout(expiryTimer)
+      const auth = readAuth()
+      const expiryTime = getTokenExpiryTime(auth?.token)
+      if (expiryTime === null) return
+
+      const remainingTime = expiryTime - Date.now()
+      if (remainingTime <= 0) {
+        localStorage.removeItem('auth')
+        navigate(getLoginPath(auth), {
+          replace: true,
+          state: { sessionExpired: true }
+        })
+        return
+      }
+
+      expiryTimer = window.setTimeout(checkExpiry, Math.min(remainingTime, 2147483647))
+    }
+
+    const handleStorageChange = (event) => {
+      if (event.key !== 'auth') return
+
+      if (!event.newValue) {
+        window.clearTimeout(expiryTimer)
+        let previousAuth = null
+        try {
+          previousAuth = JSON.parse(event.oldValue || 'null')
+        } catch {
+          previousAuth = null
+        }
+        const previousExpiryTime = getTokenExpiryTime(previousAuth?.token)
+        const sessionExpired = previousExpiryTime !== null && previousExpiryTime <= Date.now()
+        navigate(sessionExpired ? getLoginPath(previousAuth) : '/login', {
+          replace: true,
+          state: sessionExpired ? { sessionExpired: true } : null
+        })
+        return
+      }
+
+      checkExpiry()
+    }
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) checkExpiry()
+    }
+
+    checkExpiry()
+    window.addEventListener('storage', handleStorageChange)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    return () => {
+      window.clearTimeout(expiryTimer)
+      window.removeEventListener('storage', handleStorageChange)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [location.pathname, navigate])
+
+  return null
+}
+
 const ProtectedRescuer = () => {
   let auth = null
   try {
@@ -146,10 +224,13 @@ function App() {
     <ThemeProvider>
       <Router>
         <GlobalThemeControls />
+        <SessionExpiryHandler />
         <Routes>
           {import.meta.env.DEV && <Route path="/error-preview" element={<RescueErrorScreen />} />}
           <Route path="/login/:role?" element={<Login />} />
+          <Route path="/service/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/explore" element={<CitizenDashboard auth={null} />} />
           <Route path="/rescuer" element={<ProtectedRescuer />} />
