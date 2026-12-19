@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import html
+import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from fastapi import APIRouter
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 AWS_URL = "https://bagong.pagasa.dost.gov.ph/automated-weather-station"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
@@ -23,7 +25,12 @@ CACHE_TTL_SECONDS = 15 * 60
 AWS_SITE_NAME = "Science Garden, Quezon City"
 AWS_SITE_ID = "98"
 SCOPE = "South Caloocan and vicinity"
-FORECAST_TIMEZONE = ZoneInfo("Asia/Manila")
+try:
+    FORECAST_TIMEZONE = ZoneInfo("Asia/Manila")
+except ZoneInfoNotFoundError:
+    # Asia/Manila has no DST transitions. Keep the API bootable on Windows or
+    # minimal containers while tzdata is being installed by the environment.
+    FORECAST_TIMEZONE = timezone(timedelta(hours=8), name="Asia/Manila")
 
 OPEN_METEO_PARAMS = {
     "latitude": 14.657,
@@ -36,6 +43,10 @@ OPEN_METEO_PARAMS = {
 
 _cache: dict[str, dict[str, Any]] = {}
 _cache_lock = asyncio.Lock()
+_source_locks = {
+    "pagasa_aws": asyncio.Lock(),
+    "open_meteo": asyncio.Lock(),
+}
 
 
 def _timestamp() -> str:
@@ -174,7 +185,13 @@ async def _fetch_pagasa(client: httpx.AsyncClient) -> dict[str, Any]:
 async def _fetch_open_meteo(client: httpx.AsyncClient) -> dict[str, Any]:
     response = await client.get(OPEN_METEO_URL, params=OPEN_METEO_PARAMS)
     response.raise_for_status()
-    payload = response.json()
+    try:
+        payload = response.json()
+    except ValueError as error:
+        raise ValueError("Open-Meteo returned a non-JSON response") from error
+    if payload.get("error"):
+        reason = payload.get("reason") or "provider rejected the request"
+        raise ValueError(f"Open-Meteo error: {reason}")
     if not payload.get("hourly") or not payload.get("daily"):
         raise ValueError("Open-Meteo response did not include hourly and daily forecast data")
     return {
@@ -188,17 +205,39 @@ async def _fetch_open_meteo(client: httpx.AsyncClient) -> dict[str, Any]:
 
 
 async def _load_source(source: str, fetcher: Any, client: httpx.AsyncClient) -> tuple[Any, bool, str | None]:
-    if _cache_is_fresh(source):
-        return _cached(source), False, None
-    try:
-        payload = await fetcher(client)
-        await _save_cache(source, payload)
-        return payload, False, None
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+    async with _source_locks[source]:
+        # Re-check after acquiring the lock so concurrent requests share one
+        # provider call instead of multiplying traffic during a cold start or
+        # cache refresh.
+        if _cache_is_fresh(source):
+            return _cached(source), False, None
+
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                payload = await fetcher(client)
+                await _save_cache(source, payload)
+                return payload, False, None
+            except (httpx.HTTPError, asyncio.TimeoutError, OSError, ValueError, KeyError, TypeError) as error:
+                last_error = error
+                # Retrying a rate-limited request only increases the provider's
+                # quota pressure. HTTP 429 is returned immediately and the
+                # cached payload below remains the source of truth when one
+                # exists.
+                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429:
+                    break
+                if attempt == 0:
+                    await asyncio.sleep(0.35)
+
+        if isinstance(last_error, httpx.HTTPStatusError):
+            error_message = f"HTTP {last_error.response.status_code} from provider"
+        else:
+            error_message = str(last_error) or "source request failed"
+        logger.warning("Weather source %s failed after retry: %s", source, error_message)
         fallback = _cached(source)
         if fallback is not None:
-            return fallback, True, str(error)
-        return None, True, str(error)
+            return fallback, True, error_message
+        return None, True, error_message
 
 
 def _rainfall_risk(precipitation_mm_hr: float | None) -> dict[str, str]:
@@ -254,8 +293,12 @@ def _forecast_advisory(forecast: dict[str, Any] | None) -> dict[str, Any]:
 
 @router.get("/summary")
 async def get_weather_summary() -> dict[str, Any]:
-    timeout = httpx.Timeout(12.0, connect=5.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers={"User-Agent": "RESQ-Route/1.0"}) as client:
+    timeout = httpx.Timeout(20.0, connect=10.0)
+    headers = {
+        "Accept": "application/json, text/html;q=0.9, */*;q=0.8",
+        "User-Agent": "RESQ-Route/1.0 weather proxy",
+    }
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
         aws_result, forecast_result = await asyncio.gather(
             _load_source("pagasa_aws", _fetch_pagasa, client),
             _load_source("open_meteo", _fetch_open_meteo, client),
@@ -276,4 +319,8 @@ async def get_weather_summary() -> dict[str, Any]:
             "upcoming": {**_forecast_advisory(forecast), "source": "Open-Meteo", "window_hours": 6},
         },
         "errors": {"pagasa": aws_error, "open_meteo": forecast_error},
+        "source_status": {
+            "pagasa": "fallback" if aws_stale else "live" if aws else "unavailable",
+            "open_meteo": "fallback" if forecast_stale and forecast else "live" if forecast else "unavailable",
+        },
     }
